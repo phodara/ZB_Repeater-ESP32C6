@@ -1,19 +1,25 @@
 #include <Arduino.h>
 #include <Zigbee.h>
 
+#include "antenna_switch.h"
+#include "link_sensors.h"
+
 namespace {
 constexpr uint8_t kRouterEndpoint = 1;
 constexpr uint32_t kResetHoldMs = 3000;
 constexpr uint32_t kJoinBlinkMs = 500;
 constexpr uint32_t kErrorBlinkMs = 125;
 constexpr uint32_t kCoordinatorCheckDelayMs = 3000;
+constexpr uint32_t kLinkUpdateMs = 15000;
 constexpr uint16_t kCoordinatorAddress = 0x0000;
 
 ZigbeeRangeExtender repeater(kRouterEndpoint);
 bool routerStarted = false;
 bool wasConnected = false;
 bool coordinatorChecked = false;
+bool joinSetupDone = false;
 uint32_t connectedAt = 0;
+uint32_t lastLinkUpdate = 0;
 
 void setStatusLed(bool on) {
   digitalWrite(LED_BUILTIN, on ? LOW : HIGH);
@@ -54,27 +60,6 @@ bool checkCoordinator() {
   return true;
 }
 
-void printNeighbors() {
-  if (!esp_zb_lock_acquire(pdMS_TO_TICKS(50))) {
-    Serial.println("Zigbee stack is busy. Try again.");
-    return;
-  }
-
-  esp_zb_nwk_info_iterator_t iterator = ESP_ZB_NWK_INFO_ITERATOR_INIT;
-  esp_zb_nwk_neighbor_info_t neighbor;
-  Serial.println("Zigbee neighbor table:");
-  while (esp_zb_nwk_get_next_neighbor(&iterator, &neighbor) == ESP_OK) {
-    Serial.printf("  0x%04X%s%s, LQI %u, RSSI %d dBm, IEEE ",
-                  neighbor.short_addr,
-                  neighbor.short_addr == kCoordinatorAddress ? " (coordinator)" : "",
-                  neighbor.relationship == ESP_ZB_NWK_RELATIONSHIP_CHILD ? " (child)" : "",
-                  neighbor.lqi, neighbor.rssi);
-    printIeeeAddress(neighbor.ieee_addr);
-  }
-  Serial.println("End of neighbor table.");
-  esp_zb_lock_release();
-}
-
 void checkResetButton(uint32_t now) {
   static bool held = false;
   static uint32_t pressedAt = 0;
@@ -98,6 +83,7 @@ void checkResetButton(uint32_t now) {
 }  // namespace
 
 void setup() {
+  antennaSetup();  // select the saved antenna before the radio starts
   Serial.begin(115200);
   pinMode(LED_BUILTIN, OUTPUT);
   setStatusLed(false);
@@ -108,6 +94,7 @@ void setup() {
   repeater.setManualBinding(true);
 
   Serial.println("Starting Zigbee repeater.");
+  linkSensorsSetup();
   routerStarted = Zigbee.addEndpoint(&repeater) && Zigbee.begin(ZIGBEE_ROUTER);
   if (!routerStarted) {
     Serial.println("Zigbee startup failed.");
@@ -136,9 +123,18 @@ void loop() {
   if (connected && !coordinatorChecked && now - connectedAt >= kCoordinatorCheckDelayMs) {
     coordinatorChecked = checkCoordinator();
   }
+  if (connected && !joinSetupDone) {
+    linkSensorsConfigure();
+    antennaSyncState();  // so HA shows the saved antenna choice
+    joinSetupDone = true;
+  }
+  if (connected && now - lastLinkUpdate >= kLinkUpdateMs) {
+    lastLinkUpdate = now;
+    linkSensorsUpdate();
+  }
   if (Serial.read() == 'n') {
     if (connected) {
-      printNeighbors();
+      dumpNeighbors();
     } else {
       Serial.println("Waiting for a Zigbee network.");
     }
