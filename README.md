@@ -7,20 +7,27 @@ I am using the onboard ceramic antenna I ordered a couple of external antennas t
 If anybody wants the model (free) its here:
 https://makerworld.com/en/models/3724723-2-4-ghz-zigbee-wi-fi-directional-antenna-reflector#profileId-4282531
 
-## Proposed DoorSensor link diagnostics
+## Mailbox link diagnostics
 
-The goal is to see the signal from the mailbox DoorSensor **as received by the XIAO ESP32-C6 repeater**. RSSI measures received signal strength in dBm. LQI is a separate link-quality indicator. When the XIAO forwards a message directly to the ConBee II, the ConBee’s radio readings describe the XIAO → ConBee hop. A thin line on the mesh map, especially when the neighbor table shows LQI 0, is inconclusive for the DoorSensor → XIAO hop.
+The repeater reports **Mailbox link RSSI** from its Zigbee neighbor table on endpoint 10 every 15 seconds. This is the mailbox DoorSensor’s signal as received by the XIAO. The coordinator’s readings describe the final hop into the coordinator. A value of **−127 dBm** is the firmware’s sentinel for a sensor missing from the XIAO’s neighbor table. The old LQI endpoint was removed after it consistently reported zero for the sleepy DoorSensor. [RSSI source](src/link_sensors.h)
 
-### Firmware on the XIAO repeater
+Send `n` in the USB serial monitor at **115200 baud** to dump the neighbor table. The output marks the configured mailbox sensor with `>>`. If you use a different sensor, update its IEEE address in the firmware. [Neighbor dump source](src/neighbor_dump.h)
 
-The proposed change is in the XIAO firmware. The DoorSensor can use its existing firmware. The XIAO would use the Zigbee SDK’s receive callback to capture RSSI and LQI from frames sent by the DoorSensor. It would associate each reading with the immediate sender’s MAC address and record when it was received so an old sample is easy to recognize. The callback would let the Zigbee stack process every frame normally.
+## Home Assistant setup (ZHA)
 
-The existing `n` command in the USB serial monitor at 115200 baud prints the Zigbee neighbor table. We could add the latest locally measured RSSI and LQI to that output for a bench check. Open or close the DoorSensor, then run `n` to check that the XIAO has a fresh sample for the right device.
+1. Copy [xiao_c6_repeater.py](src/xiao_c6_repeater.py) to `/config/custom_zha_quirks/` and add the following under the existing `zha` configuration in `configuration.yaml`.
 
-### Wireless reporting to Home Assistant
+   ```yaml
+   zha:
+     custom_quirks_path: /config/custom_zha_quirks/
+   ```
 
-**DoorSensor → XIAO repeater → ConBee II → Home Assistant**
+2. Restart Home Assistant. For an already-paired repeater, use **Reconfigure**. If you’re upgrading from firmware with a different set of endpoints and ZHA still shows the old set, remove and re-pair the repeater.
+3. Find **Mailbox link RSSI** and rename the endpoint 12 switch **External antenna**. On selects the external U.FL antenna. Off selects the onboard ceramic antenna. The selection is saved across reboots.
+4. If re-pairing the repeater dislodges the mailbox sensor, verify its connection using the ZHA map or the neighbor dump. To pair it through the XIAO, choose **Add devices via this device** on the repeater’s ZHA page and put the DoorSensor into pairing mode near it.
 
-The XIAO would send the measurements over the existing Zigbee mesh. If the ConBee II is managed by deCONZ, the proposed approach is to add a deCONZ Device Description File (DDF) for the XIAO and verify that deCONZ exposes both measurements as values the Home Assistant integration can read. Start with one DoorSensor and check that opening or closing it produces a fresh reading in both the XIAO’s serial output and Home Assistant. This would let you graph the link over time. [deCONZ device definitions](https://dresden-elektronik.github.io/deconz-dev-doc/modules/ddf/) · [Home Assistant deCONZ integration](https://www.home-assistant.io/integrations/deconz/)
+The quirk matches the firmware’s `Seeed Studio` manufacturer and `XIAO C6 Zigbee Repeater` model strings. It exposes endpoint 10 as RSSI and suppresses the default Temperature entity ZHA can assign to that analog input.
 
-This feature is a proposal. Wireless reporting and Home Assistant entity mapping still need testing. Changing mesh map line thickness would require a separate investigation into how the coordinator gets its neighbor-table values.
+To compare antenna or reflector configurations, keep the repeater in the same spot and open and close the mailbox several times per configuration. Compare the RSSI history and count how many events reach Home Assistant.
+
+[Comparison with Espressif’s range-extender example](FIRMWARE_COMPARISON.md)
